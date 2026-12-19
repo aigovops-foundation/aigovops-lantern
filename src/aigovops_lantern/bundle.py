@@ -26,15 +26,62 @@ Lantern is read-only by construction. It validates structure for parsing
 purposes only — it never re-signs and never asserts attestation.
 Signature verification is Beacon's job; if a caller needs cryptographic
 assurance, run ``beacon-verify`` first and feed the verified output here.
+
+Bundle loading is bounded to 64 MiB per file, 256 MiB total, 1,000 receipt
+files, and 1,000,000 receipts.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
+
+MAX_FILE_BYTES = 64 * 1024 * 1024
+MAX_BUNDLE_BYTES = 256 * 1024 * 1024
+MAX_RECEIPT_FILES = 1000
+MAX_RECEIPTS = 1_000_000
+
+
+def _size_label(size: int) -> str:
+    if size % (1024 * 1024) == 0:
+        return f"{size // (1024 * 1024)} MiB"
+    return f"{size} bytes"
+
+
+def _file_size_error(path: Path, size: int) -> BundleError:
+    return BundleError(
+        f"{path}: {size} bytes exceeds the {_size_label(MAX_FILE_BYTES)} per-file limit"
+    )
+
+
+@dataclass(slots=True)
+class _Budget:
+    bytes_read: int = 0
+    receipts: int = 0
+
+    def charge_bytes(self, count: int, path: Path) -> None:
+        total = self.bytes_read + count
+        if total > MAX_BUNDLE_BYTES:
+            raise BundleError(
+                f"{path}: bundle byte limit exceeded "
+                f"({total} bytes exceeds {_size_label(MAX_BUNDLE_BYTES)})"
+            )
+        self.bytes_read = total
+
+    def charge_receipt(self, path: Path, line_no: int | None = None) -> None:
+        total = self.receipts + 1
+        if total > MAX_RECEIPTS:
+            location = f" on line {line_no}" if line_no is not None else ""
+            raise BundleError(
+                f"{path}: receipt limit exceeded{location} "
+                f"({total} receipts exceeds {MAX_RECEIPTS})"
+            )
+        self.receipts = total
+
 
 # Minimum fields a record must have to be treated as a Beacon receipt.
 # Beacon's receipt writer (server/src/services/receipts.js) only sets
@@ -290,54 +337,70 @@ def _validate_receipt(obj: object, line_no: int | None = None) -> Receipt:
     return Receipt(raw=obj)
 
 
-def _load_ndjson(path: Path) -> tuple[Receipt, ...]:
+def _parse_json(data: bytes | str, where: str) -> Any:
+    try:
+        text = data.decode("utf-8") if isinstance(data, bytes) else data
+        return json.loads(text)
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise BundleError(f"{where}: invalid JSON: {exc}") from exc
+    except RecursionError as exc:
+        raise BundleError(f"{where}: JSON nested too deeply") from exc
+
+
+def _load_ndjson(path: Path, budget: _Budget) -> tuple[Receipt, ...]:
     receipts: list[Receipt] = []
     try:
-        fh = path.open("r", encoding="utf-8")
+        fh = path.open("rb")
     except OSError as exc:
         raise BundleError(f"{path}: cannot open — {exc}") from exc
-    with fh:
-        try:
-            lines = list(enumerate(fh, start=1))
-        except UnicodeDecodeError as exc:
-            raise BundleError(f"{path}: not valid UTF-8 — {exc}") from exc
-        for line_no, raw_line in lines:
-            line = raw_line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except json.JSONDecodeError as exc:
-                raise BundleError(f"{path}: invalid JSON on line {line_no}: {exc}") from exc
-            except RecursionError as exc:
-                raise BundleError(f"{path}: JSON nested too deeply on line {line_no}") from exc
-            receipts.append(_validate_receipt(obj, line_no=line_no))
+    try:
+        with fh:
+            file_size = os.fstat(fh.fileno()).st_size
+            if file_size > MAX_FILE_BYTES:
+                raise _file_size_error(path, file_size)
+            file_bytes = 0
+            line_no = 0
+            while raw_line := fh.readline(MAX_FILE_BYTES - file_bytes + 1):
+                line_no += 1
+                file_bytes += len(raw_line)
+                if file_bytes > MAX_FILE_BYTES:
+                    raise _file_size_error(path, file_bytes)
+                budget.charge_bytes(len(raw_line), path)
+                line = raw_line.strip()
+                if not line:
+                    continue
+                obj = _parse_json(line, f"{path} on line {line_no}")
+                receipts.append(_validate_receipt(obj, line_no=line_no))
+                budget.charge_receipt(path, line_no)
+    except OSError as exc:
+        raise BundleError(f"{path}: cannot read — {exc}") from exc
     return tuple(receipts)
 
 
-def _load_json(path: Path) -> tuple[Receipt, ...]:
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except UnicodeDecodeError as exc:
-        raise BundleError(f"{path}: not valid UTF-8 — {exc}") from exc
-    except json.JSONDecodeError as exc:
-        raise BundleError(f"{path}: invalid JSON: {exc}") from exc
+def _load_json(path: Path, budget: _Budget) -> tuple[Receipt, ...]:
+    data = _parse_json(_read_bytes(path, budget), str(path))
     if isinstance(data, dict):
         # A single receipt — e.g. one gate-decision receipt saved on its own.
-        return (_validate_receipt(data),)
+        receipt = _validate_receipt(data)
+        budget.charge_receipt(path)
+        return (receipt,)
     if not isinstance(data, list):
         raise BundleError(
             f"{path}: expected a JSON array of receipts or one receipt object, "
             f"got {type(data).__name__}"
         )
-    return tuple(_validate_receipt(item) for item in data)
+    receipts: list[Receipt] = []
+    for item in data:
+        receipts.append(_validate_receipt(item))
+        budget.charge_receipt(path)
+    return tuple(receipts)
 
 
-def _load_file(path: Path) -> tuple[Receipt, ...]:
+def _load_file(path: Path, budget: _Budget) -> tuple[Receipt, ...]:
     if path.suffix in {".ndjson", ".jsonl"}:
-        return _load_ndjson(path)
+        return _load_ndjson(path, budget)
     if path.suffix == ".json":
-        return _load_json(path)
+        return _load_json(path, budget)
     raise BundleError(
         f"{path}: unrecognized extension {path.suffix!r}; expected .ndjson, .jsonl, or .json"
     )
@@ -348,11 +411,19 @@ def is_beacon_bundle_dir(path: Path) -> bool:
     return path.is_dir() and (path / "manifest.json").is_file() and (path / "receipts").is_dir()
 
 
-def _read_bytes(p: Path) -> bytes:
+def _read_bytes(p: Path, budget: _Budget) -> bytes:
     try:
-        return p.read_bytes()
+        with p.open("rb") as fh:
+            file_size = os.fstat(fh.fileno()).st_size
+            if file_size > MAX_FILE_BYTES:
+                raise _file_size_error(p, file_size)
+            data = fh.read(MAX_FILE_BYTES + 1)
     except OSError as exc:
         raise BundleError(f"{p}: cannot read — {exc}") from exc
+    if len(data) > MAX_FILE_BYTES:
+        raise _file_size_error(p, len(data))
+    budget.charge_bytes(len(data), p)
+    return data
 
 
 def _manifest_counts(
@@ -375,46 +446,45 @@ def _manifest_counts(
     return out
 
 
-def _load_gate_rows(path: Path) -> list[Any]:
+def _load_gate_rows(path: Path, budget: _Budget) -> list[Any]:
     gd = path / "gate_decisions.json"
     if not gd.is_file():
         return []
-    try:
-        loaded = json.loads(_read_bytes(gd).decode("utf-8"))
-    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-        raise BundleError(f"{gd}: invalid JSON — {exc}") from exc
+    loaded = _parse_json(_read_bytes(gd, budget), str(gd))
     return loaded if isinstance(loaded, list) else []
 
 
-def _load_beacon_bundle(path: Path) -> Bundle:
+def _load_beacon_bundle(path: Path, budget: _Budget) -> Bundle:
     manifest_path = path / "manifest.json"
-    manifest_bytes = _read_bytes(manifest_path)
-    try:
-        manifest = json.loads(manifest_bytes)
-    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-        raise BundleError(f"{manifest_path}: invalid JSON — {exc}") from exc
+    manifest_bytes = _read_bytes(manifest_path, budget)
+    manifest = _parse_json(manifest_bytes, str(manifest_path))
     if not isinstance(manifest, dict):
         raise BundleError(f"{manifest_path}: expected a JSON object")
 
     sha_ok: bool | None = None
     sha_file = path / "manifest.sha256"
     if sha_file.is_file():
-        parts = _read_bytes(sha_file).decode("utf-8", errors="replace").split()
+        parts = _read_bytes(sha_file, budget).decode("utf-8", errors="replace").split()
         sha_ok = bool(parts) and parts[0].lower() == hashlib.sha256(manifest_bytes).hexdigest()
 
     files = sorted((path / "receipts").glob("*.ndjson"))
+    if len(files) > MAX_RECEIPT_FILES:
+        raise BundleError(
+            f"{path}: receipt file limit exceeded ({len(files)} files exceeds "
+            f"{MAX_RECEIPT_FILES})"
+        )
     if not files:
         raise BundleError(f"{path}: Beacon bundle has no receipts/*.ndjson")
     receipts: list[Receipt] = []
     counts: dict[str, int] = {}
     for f in files:
-        rows = _load_ndjson(f)
+        rows = _load_ndjson(f, budget)
         counts[f.name] = len(rows)
         receipts.extend(rows)
     mismatches = _manifest_counts(manifest.get("receipt_files"), files, counts)
 
     ids = {r.id for r in receipts}
-    gate_rows = _load_gate_rows(path)
+    gate_rows = _load_gate_rows(path, budget)
     dangling = tuple(
         str(row.get("receipt_id"))
         for row in gate_rows
@@ -473,12 +543,13 @@ def load(source: str | Path) -> Bundle:
       - any other directory containing exactly one receipt file
     """
     path = Path(source).expanduser().resolve()
+    budget = _Budget()
     if not path.exists():
         raise BundleError(f"no such path: {path}")
 
     if is_beacon_bundle_dir(path):
-        return _load_beacon_bundle(path)
+        return _load_beacon_bundle(path, budget)
     if path.is_dir():
         path = _pick_receipt_file(path)
 
-    return Bundle(source=path, receipts=_load_file(path))
+    return Bundle(source=path, receipts=_load_file(path, budget))

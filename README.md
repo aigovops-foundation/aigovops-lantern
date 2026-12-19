@@ -43,6 +43,8 @@ gate, tier target, result and reasons; a Beacon bundle directory also reports
 whether `manifest.sha256` still matches, whether receipt counts match the
 manifest, and whether every `gate_decisions.json` row points at a receipt.
 Lantern still never verifies signatures — that is `beacon-verify`'s job.
+Loading is limited to 64 MiB per file, 256 MiB per bundle, 1,000 receipt files,
+and 1,000,000 receipts.
 
 ```bash
 lantern read ./beacon-bundle-2026-10-29/          # a Beacon audit bundle directory
