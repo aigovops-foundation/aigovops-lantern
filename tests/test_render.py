@@ -122,7 +122,7 @@ def test_beacon_markdown_injection_is_escaped(tmp_path: Path) -> None:
 
     assert not re.search(r"(?<!\\)<", _outside_code_spans(out))
     assert not any(line.startswith("| forged") for line in out.splitlines())
-    fingerprint = EVIL.replace("\n", " ").replace("|", r"\|")
+    fingerprint = EVIL.replace("\n", " ")
     assert any(
         fingerprint in body
         for _fence, body in re.findall(r"(?<!`)(`{2,})(.*?)\1(?!`)", out)
@@ -153,6 +153,21 @@ def test_diff_markdown_injection_is_escaped(tmp_path: Path, role: str | None) ->
     for line in out.splitlines():
         if line.startswith("- `"):
             _assert_code_spans_are_balanced(line)
+
+
+def test_diff_added_id_pipe_is_not_escaped_outside_tables(tmp_path: Path) -> None:
+    old = load(_write_receipts(tmp_path / "old.ndjson", []))
+    new = load(
+        _write_receipts(
+            tmp_path / "new.ndjson",
+            [_markdown_policy_receipt("id|pipe", "policy://new", "action", "C1", "allow")],
+        )
+    )
+
+    out = render_diff(old, new, fmt="markdown")
+
+    assert "- `id|pipe`" in out
+    assert r"- `id\|pipe`" not in out
 
 
 def test_ucid_markdown_injection_is_escaped() -> None:

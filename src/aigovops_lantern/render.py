@@ -108,9 +108,10 @@ def _md(v: object) -> str:
     return s
 
 
-def _md_code(v: object) -> str:
+def _md_code(v: object, *, in_table: bool = False) -> str:
     s = str(v).replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
-    s = s.replace("|", r"\|")
+    if in_table:
+        s = s.replace("|", r"\|")
     if not s:
         return "—"
     fence = "`" * (max((len(run) for run in re.findall(r"`+", s)), default=0) + 1)
@@ -123,8 +124,8 @@ def _md_value(v: object, markdown: bool) -> str:
     return _md(v) if markdown else str(v)
 
 
-def _md_code_value(v: object, markdown: bool) -> str:
-    return _md_code(v) if markdown else f"`{v}`"
+def _md_code_value(v: object, markdown: bool, *, in_table: bool = False) -> str:
+    return _md_code(v, in_table=in_table) if markdown else f"`{v}`"
 
 
 def _beacon_markdown(bundle: Bundle) -> list[str]:
@@ -165,7 +166,8 @@ def _gates_markdown(bundle: Bundle, role: Role | None) -> list[str]:
     for g in gates:
         reasons = "; ".join(g.reasons) if g.reasons else "—"
         lines.append(
-            f"| {_md_code(g.receipt_id)} | {_md(g.gate)} | {_md(g.tier_target or '—')} "
+            f"| {_md_code(g.receipt_id, in_table=True)} "
+            f"| {_md(g.gate)} | {_md(g.tier_target or '—')} "
             f"| **{_md(g.result)}** | {_md(reasons)} |"
         )
     if role == "auditor":
@@ -192,7 +194,8 @@ def _controls_markdown(bundle: Bundle) -> list[str]:
         a = r.attributes
         who = a.get("approver_role") or a.get("reason") or "—"
         lines.append(
-            f"| {_md_code(a.get('action', r.subject or '?'))} | {_md(a.get('tier', '—'))} "
+            f"| {_md_code(a.get('action', r.subject or '?'), in_table=True)} "
+            f"| {_md(a.get('tier', '—'))} "
             f"| **{_md(a.get('decision'))}** | {_md(who)} |"
         )
     lines.append("")
@@ -312,7 +315,7 @@ def _bundle_to_markdown(bundle: Bundle, role: Role | None) -> str:
     lines.append("| Event | Count |")
     lines.append("|---|---:|")
     for ev, count in sorted(bundle.event_types.items(), key=lambda kv: -kv[1]):
-        lines.append(f"| {_md_code(ev)} | {count} |")
+        lines.append(f"| {_md_code(ev, in_table=True)} | {count} |")
     if bundle.evidence_type_counts:
         lines.append("")
         lines.append("## Evidence types")
@@ -320,7 +323,7 @@ def _bundle_to_markdown(bundle: Bundle, role: Role | None) -> str:
         lines.append("| Type | Count |")
         lines.append("|---|---:|")
         for et, count in sorted(bundle.evidence_type_counts.items(), key=lambda kv: -kv[1]):
-            lines.append(f"| {_md_code(et)} | {count} |")
+            lines.append(f"| {_md_code(et, in_table=True)} | {count} |")
     lines.append("")
     lines.extend(_beacon_markdown(bundle))
     lines.extend(_gates_markdown(bundle, role))
@@ -535,7 +538,10 @@ def _diff_narrative(
         for ev, o, n in event_deltas:
             delta = n - o
             sign = "+" if delta > 0 else ""
-            lines.append(f"| {_md_code_value(ev, markdown)} | {o} | {n} | {sign}{delta} |")
+            lines.append(
+                f"| {_md_code_value(ev, markdown, in_table=True)} "
+                f"| {o} | {n} | {sign}{delta} |"
+            )
         lines.append("")
     else:
         lines.append("_No change in the distribution of event types._")
@@ -626,7 +632,7 @@ def _changes_markdown(
     for c in changes:
         flag = " ⚠️ weakened" if c["weakened"] else ""
         lines.append(
-            f"| {_md_code_value(c['subject'], markdown)} "
+            f"| {_md_code_value(c['subject'], markdown, in_table=True)} "
             f"| {_md_value(c['field'], markdown)} "
             f"| {_md_value(c['old'] or '—', markdown)} "
             f"| **{_md_value(c['new'] or '—', markdown)}**{flag} |"
