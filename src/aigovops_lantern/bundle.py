@@ -63,13 +63,21 @@ class _Budget:
     bytes_read: int = 0
     receipts: int = 0
 
-    def charge_bytes(self, count: int, path: Path) -> None:
+    @property
+    def remaining(self) -> int:
+        return MAX_BUNDLE_BYTES - self.bytes_read
+
+    def check_bytes(self, count: int, path: Path) -> None:
         total = self.bytes_read + count
         if total > MAX_BUNDLE_BYTES:
             raise BundleError(
                 f"{path}: bundle byte limit exceeded "
                 f"({total} bytes exceeds {_size_label(MAX_BUNDLE_BYTES)})"
             )
+
+    def charge_bytes(self, count: int, path: Path) -> None:
+        self.check_bytes(count, path)
+        total = self.bytes_read + count
         self.bytes_read = total
 
     def charge_receipt(self, path: Path, line_no: int | None = None) -> None:
@@ -358,9 +366,14 @@ def _load_ndjson(path: Path, budget: _Budget) -> tuple[Receipt, ...]:
             file_size = os.fstat(fh.fileno()).st_size
             if file_size > MAX_FILE_BYTES:
                 raise _file_size_error(path, file_size)
+            budget.check_bytes(file_size, path)
             file_bytes = 0
             line_no = 0
-            while raw_line := fh.readline(MAX_FILE_BYTES - file_bytes + 1):
+            while True:
+                read_limit = min(MAX_FILE_BYTES - file_bytes, budget.remaining) + 1
+                raw_line = fh.readline(read_limit)
+                if not raw_line:
+                    break
                 line_no += 1
                 file_bytes += len(raw_line)
                 if file_bytes > MAX_FILE_BYTES:
@@ -417,7 +430,8 @@ def _read_bytes(p: Path, budget: _Budget) -> bytes:
             file_size = os.fstat(fh.fileno()).st_size
             if file_size > MAX_FILE_BYTES:
                 raise _file_size_error(p, file_size)
-            data = fh.read(MAX_FILE_BYTES + 1)
+            budget.check_bytes(file_size, p)
+            data = fh.read(min(MAX_FILE_BYTES, budget.remaining) + 1)
     except OSError as exc:
         raise BundleError(f"{p}: cannot read — {exc}") from exc
     if len(data) > MAX_FILE_BYTES:

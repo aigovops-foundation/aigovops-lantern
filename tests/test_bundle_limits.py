@@ -144,3 +144,13 @@ def test_beacon_total_bytes_limit_exits_cleanly(
     monkeypatch.setattr(bundle_mod, "MAX_FILE_BYTES", max(file_sizes) + 1)
     monkeypatch.setattr(bundle_mod, "MAX_BUNDLE_BYTES", sum(file_sizes) - 1)
     _assert_cli_error(bundle, "bundle byte limit")
+
+
+def test_standalone_bundle_byte_limit_bounds_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(bundle_mod, "MAX_BUNDLE_BYTES", 1000)
+    receipts = tmp_path / "receipts.ndjson"
+    _write_receipts(receipts, 20)
+    assert 1000 < receipts.stat().st_size < bundle_mod.MAX_FILE_BYTES
+    _assert_cli_error(receipts, "bundle byte limit")
