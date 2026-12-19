@@ -347,8 +347,7 @@ def _validate_receipt(obj: object, line_no: int | None = None) -> Receipt:
 
 def _parse_json(data: bytes | str, where: str) -> Any:
     try:
-        text = data.decode("utf-8") if isinstance(data, bytes) else data
-        return json.loads(text)
+        return json.loads(data)
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise BundleError(f"{where}: invalid JSON: {exc}") from exc
     except RecursionError as exc:

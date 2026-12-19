@@ -154,3 +154,21 @@ def test_standalone_bundle_byte_limit_bounds_read(
     _write_receipts(receipts, 20)
     assert 1000 < receipts.stat().st_size < bundle_mod.MAX_FILE_BYTES
     _assert_cli_error(receipts, "bundle byte limit")
+
+
+def test_beacon_manifest_with_utf8_bom_loads(tmp_path: Path) -> None:
+    bundle = _copy_beacon(tmp_path)
+    manifest = bundle / "manifest.json"
+    manifest.write_bytes(b"\xef\xbb\xbf" + manifest.read_bytes())
+    result = runner.invoke(app, ["read", "-f", "json", str(bundle)])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["receipt_count"] == 3
+
+
+def test_beacon_manifest_encoded_as_utf16_loads(tmp_path: Path) -> None:
+    bundle = _copy_beacon(tmp_path)
+    manifest = bundle / "manifest.json"
+    manifest.write_bytes(manifest.read_bytes().decode("utf-8").encode("utf-16"))
+    result = runner.invoke(app, ["read", "-f", "json", str(bundle)])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["receipt_count"] == 3
