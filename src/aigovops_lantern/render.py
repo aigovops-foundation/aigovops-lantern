@@ -20,6 +20,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
+from rich.text import Text
 
 from .bundle import Bundle, GateDecision, Receipt
 from .ucid import Ucid
@@ -677,7 +678,7 @@ def render_ucid(u: Ucid, fmt: RenderFormat) -> str:
         return md
     # text — print via Rich for nice styling
     console = Console(record=True, force_terminal=True, width=100)
-    console.print(Panel(md, border_style="cyan", title=u.id))
+    console.print(Panel(Text(md), border_style="cyan", title=Text(u.id)))
     return console.export_text()
 
 
