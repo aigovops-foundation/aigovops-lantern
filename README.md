@@ -73,8 +73,9 @@ _AIGovOps Lantern — Beacon signs. Lantern reads._
 
 Compare two bundles. Receipts that describe the same thing (same
 `subject`, or the same gate for gate decisions) are paired and the changed
-fields shown — a rule that went from `C3 hold` to `C1 allow` is flagged as
-**weakened**. The narrative is targeted to a role: engineers see
+fields shown — a less restrictive decision, a lower tier or tier target, a
+gate result moving toward pass, or an unknown/removed value replacing a known
+one is flagged as **weakened**. The narrative is targeted to a role: engineers see
 pipeline-integrity callouts; compliance sees UCID mapping prompts;
 auditors get chain-of-custody flags; regulators see framework-citation
 deltas.

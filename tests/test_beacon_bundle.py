@@ -275,3 +275,101 @@ def test_receipt_text_is_not_rich_markup(tmp_path: Path) -> None:
     # Table cells wrap, so look for the literal markup fragments, not the whole string.
     assert "[green]" in out and "[/green]" in out
     assert "[link=" in out
+
+
+def _gate_receipt(rid: str, result: str, tier_target: str) -> dict[str, object]:
+    return {
+        "id": rid,
+        "ts_utc": "2026-10-29T00:00:00Z",
+        "user": {"sub": "umbrella-conformance"},
+        "vendor": "in-house", "model": "n/a", "version": "0.1.0",
+        "prompt_hash": "x", "result_hash": "y",
+        "event_type": "gate_decision", "environment": "prod",
+        "attributes": {"gate": "production-readiness", "inventory_id": "agent-1",
+                       "result": result, "tier_target": tier_target},
+    }
+
+
+@pytest.mark.parametrize(
+    ("field", "old", "new"),
+    [
+        ("decision", "deny", "ALLOW"),
+        ("decision", "deny", " Allow "),
+        ("decision", "deny", "permit"),
+        ("decision", "deny", None),
+        ("tier", "C4", "c0"),
+        ("tier", "C4", "X9"),
+        ("tier", "C4", None),
+    ],
+)
+def test_diff_flags_weakened_policy_control_fail_closed(
+    tmp_path: Path, field: str, old: str, new: str | None
+) -> None:
+    """Mis-cased, unknown or removed decision/tier values must still count as weakened."""
+    before_row = _policy_receipt("payment.*", "C4", "deny")
+    after_row = _policy_receipt("payment.*", "C4", "deny")
+    after_row["id"] = "after"
+    attrs = dict(after_row["attributes"])  # type: ignore[call-overload]
+    if new is None:
+        attrs.pop(field)
+    else:
+        attrs[field] = new
+    after_row["attributes"] = attrs
+    before = _write(tmp_path / "before.ndjson", [before_row])
+    after = _write(tmp_path / "after.ndjson", [after_row])
+    by_field = {c["field"]: c for c in compute_changes(load(before), load(after))}
+    assert by_field[field]["old"] == old
+    assert by_field[field]["weakened"] is True
+
+
+@pytest.mark.parametrize(
+    ("field", "old", "new"),
+    [
+        ("decision", "allow", "DENY"),
+        ("decision", "hold", "Deny"),
+        ("tier", "C1", "c3"),
+    ],
+)
+def test_diff_does_not_flag_strengthened_policy_control(
+    tmp_path: Path, field: str, old: str, new: str
+) -> None:
+    before_row = _policy_receipt("payment.*", "C1", "allow")
+    before_row["attributes"] = dict(before_row["attributes"], **{field: old})  # type: ignore[call-overload]
+    after_row = _policy_receipt("payment.*", "C1", "allow")
+    after_row["id"] = "after"
+    after_row["attributes"] = dict(after_row["attributes"], **{field: new})  # type: ignore[call-overload]
+    before = _write(tmp_path / "before.ndjson", [before_row])
+    after = _write(tmp_path / "after.ndjson", [after_row])
+    by_field = {c["field"]: c for c in compute_changes(load(before), load(after))}
+    assert by_field[field]["weakened"] is False
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "field", "weakened"),
+    [
+        (("FAIL", "T2"), ("PASS", "T2"), "result", True),
+        (("FAIL", "T2"), ("pass", "T2"), "result", True),
+        (("hold", "T2"), ("allow", "T2"), "result", True),
+        (("PASS", "T2"), ("FAIL", "T2"), "result", False),
+        (("PASS", "C3"), ("PASS", "C1"), "tier_target", True),
+        (("PASS", "C1"), ("PASS", "c3"), "tier_target", False),
+    ],
+)
+def test_diff_ranks_gate_result_and_tier_target(
+    tmp_path: Path,
+    old: tuple[str, str],
+    new: tuple[str, str],
+    field: str,
+    weakened: bool,
+) -> None:
+    before = _write(tmp_path / "before.ndjson", [_gate_receipt("g-old", *old)])
+    after = _write(tmp_path / "after.ndjson", [_gate_receipt("g-new", *new)])
+    by_field = {c["field"]: c for c in compute_changes(load(before), load(after))}
+    assert by_field[field]["weakened"] is weakened
+
+
+def test_diff_markdown_warns_when_gate_flips_to_pass(tmp_path: Path) -> None:
+    before = _write(tmp_path / "before.ndjson", [_gate_receipt("g-old", "FAIL", "T2")])
+    after = _write(tmp_path / "after.ndjson", [_gate_receipt("g-new", "PASS", "T2")])
+    out = render_diff(load(before), load(after), fmt="markdown", role="engineer")
+    assert "`gate://production-readiness/agent-1` was **weakened**" in out

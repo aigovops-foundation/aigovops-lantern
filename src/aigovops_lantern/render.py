@@ -14,6 +14,7 @@ emit raw artifact dumps without context.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from typing import Literal
 
 from rich.console import Console
@@ -53,6 +54,23 @@ _ROLE_TONES: dict[Role, str] = {
 
 _DECISION_RANK = {"allow": 0, "hold": 1, "deny": 2}
 _TIER_RANK = {f"C{i}": i for i in range(5)}
+_TIER_TARGET_RANK = {**_TIER_RANK, **{f"T{i}": i for i in range(5)}}
+_RESULT_RANK = {
+    "PASS": 0,
+    "ALLOW": 0,
+    "ALLOWED": 0,
+    "APPROVED": 0,
+    "HOLD": 1,
+    "FAIL": 2,
+    "DENY": 2,
+    "DENIED": 2,
+}
+_RANKED_FIELDS: dict[str, tuple[dict[str, int], Callable[[str], str]]] = {
+    "decision": (_DECISION_RANK, str.lower),
+    "tier": (_TIER_RANK, str.upper),
+    "tier_target": (_TIER_TARGET_RANK, str.upper),
+    "result": (_RESULT_RANK, str.upper),
+}
 _CHANGE_FIELDS = (
     "tier",
     "decision",
@@ -192,11 +210,25 @@ def _comparable(r: Receipt, g: GateDecision | None) -> dict[str, object]:
 
 
 def _weakened(field_name: str, old: object, new: object) -> bool:
-    if field_name == "decision":
-        return _DECISION_RANK.get(str(new), 9) < _DECISION_RANK.get(str(old), -1)
-    if field_name == "tier":
-        return _TIER_RANK.get(str(new), 9) < _TIER_RANK.get(str(old), -1)
-    return False
+    """True when ``new`` is less restrictive than ``old``.
+
+    Values are normalized (trimmed, case-folded) before ranking. Once the old
+    value is known, an unknown or missing new value fails closed and counts
+    as weakened.
+    """
+    spec = _RANKED_FIELDS.get(field_name)
+    if spec is None:
+        return False
+    ranks, norm = spec
+
+    def rank(v: object) -> int | None:
+        return None if v is None else ranks.get(norm(str(v).strip()))
+
+    old_rank = rank(old)
+    if old_rank is None:
+        return False
+    new_rank = rank(new)
+    return new_rank is None or new_rank < old_rank
 
 
 def compute_changes(old: Bundle, new: Bundle) -> list[dict[str, object]]:
@@ -204,9 +236,10 @@ def compute_changes(old: Bundle, new: Bundle) -> list[dict[str, object]]:
 
     Receipts are paired by ``subject`` (policy controls, checks) or, for gate
     decisions, by gate + inventory item, comparing the latest decision in
-    each bundle. ``weakened`` marks a lower decision (deny > hold > allow) or
-    a lower tier — the Knight Capital case: a policy change is itself a
-    governed event.
+    each bundle. ``weakened`` marks a lower decision (deny > hold > allow), a
+    lower tier or tier target, a gate result that moved toward pass, or an
+    unknown/removed value where a known one stood — the Knight Capital case:
+    a policy change is itself a governed event.
     """
     def latest(b: Bundle) -> dict[str, tuple[Receipt, GateDecision | None]]:
         gates = {g.receipt_id: g for g in b.gate_decisions}
