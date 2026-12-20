@@ -43,6 +43,8 @@ gate, tier target, result and reasons; a Beacon bundle directory also reports
 whether `manifest.sha256` still matches, whether receipt counts match the
 manifest, and whether every `gate_decisions.json` row points at a receipt.
 Lantern still never verifies signatures — that is `beacon-verify`'s job.
+Loading is limited to 64 MiB per file, 256 MiB per bundle, 1,000 receipt files,
+and 1,000,000 receipts.
 
 ```bash
 lantern read ./beacon-bundle-2026-10-29/          # a Beacon audit bundle directory
@@ -73,8 +75,9 @@ _AIGovOps Lantern — Beacon signs. Lantern reads._
 
 Compare two bundles. Receipts that describe the same thing (same
 `subject`, or the same gate for gate decisions) are paired and the changed
-fields shown — a rule that went from `C3 hold` to `C1 allow` is flagged as
-**weakened**. The narrative is targeted to a role: engineers see
+fields shown — a less restrictive decision, a lower tier or tier target, a
+gate result moving toward pass, or an unknown/removed value replacing a known
+one is flagged as **weakened**. The narrative is targeted to a role: engineers see
 pipeline-integrity callouts; compliance sees UCID mapping prompts;
 auditors get chain-of-custody flags; regulators see framework-citation
 deltas.
