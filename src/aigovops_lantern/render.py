@@ -14,6 +14,7 @@ emit raw artifact dumps without context.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from typing import Literal
 
@@ -118,8 +119,32 @@ def _beacon_dict(bundle: Bundle) -> dict[str, object] | None:
     }
 
 
-def _md_cell(v: object) -> str:
-    return str(v).replace("|", "\\|").replace("\n", " ")
+def _md(v: object) -> str:
+    s = str(v).replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+    s = s.replace("\\", "\\\\")
+    for char in "`*_[]<>|!#~&":
+        s = s.replace(char, f"\\{char}")
+    return s
+
+
+def _md_code(v: object, *, in_table: bool = False) -> str:
+    s = str(v).replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+    if in_table:
+        s = s.replace("|", r"\|")
+    if not s:
+        return "—"
+    fence = "`" * (max((len(run) for run in re.findall(r"`+", s)), default=0) + 1)
+    if s.startswith(("`", " ")) or s.endswith(("`", " ")):
+        s = f" {s} "
+    return f"{fence}{s}{fence}"
+
+
+def _md_value(v: object, markdown: bool) -> str:
+    return _md(v) if markdown else str(v)
+
+
+def _md_code_value(v: object, markdown: bool, *, in_table: bool = False) -> str:
+    return _md_code(v, in_table=in_table) if markdown else f"`{v}`"
 
 
 def _beacon_markdown(bundle: Bundle) -> list[str]:
@@ -130,16 +155,16 @@ def _beacon_markdown(bundle: Bundle) -> list[str]:
     lines = [
         "## Beacon audit bundle",
         "",
-        f"- **Beacon version:** {b.beacon_version or 'unknown'}",
-        f"- **Generated:** {b.generated_at_utc or 'unknown'}",
-        f"- **Signing:** {b.signing_algorithm or 'unknown'} · keys "
-        + (", ".join(f"`{k}`" for k in b.public_key_fingerprints) or "none listed"),
+        f"- **Beacon version:** {_md(b.beacon_version or 'unknown')}",
+        f"- **Generated:** {_md(b.generated_at_utc or 'unknown')}",
+        f"- **Signing:** {_md(b.signing_algorithm or 'unknown')} · keys "
+        + (", ".join(_md_code(k) for k in b.public_key_fingerprints) or "none listed"),
         f"- **manifest.sha256:** {sha}",
-        "- **Receipt files:** " + ", ".join(f"`{f}`" for f in b.receipt_files),
+        "- **Receipt files:** " + ", ".join(_md_code(f) for f in b.receipt_files),
         f"- **gate_decisions.json rows:** {b.gate_decision_rows}",
     ]
     for problem in b.problems:
-        lines.append(f"- ⚠️ {problem}")
+        lines.append(f"- ⚠️ {_md(problem)}")
     lines.append("")
     return lines
 
@@ -160,8 +185,9 @@ def _gates_markdown(bundle: Bundle, role: Role | None) -> list[str]:
     for g in gates:
         reasons = "; ".join(g.reasons) if g.reasons else "—"
         lines.append(
-            f"| `{g.receipt_id}` | {_md_cell(g.gate)} | {g.tier_target or '—'} "
-            f"| **{_md_cell(g.result)}** | {_md_cell(reasons)} |"
+            f"| {_md_code(g.receipt_id, in_table=True)} "
+            f"| {_md(g.gate)} | {_md(g.tier_target or '—')} "
+            f"| **{_md(g.result)}** | {_md(reasons)} |"
         )
     if role == "auditor":
         lines.append("")
@@ -187,8 +213,9 @@ def _controls_markdown(bundle: Bundle) -> list[str]:
         a = r.attributes
         who = a.get("approver_role") or a.get("reason") or "—"
         lines.append(
-            f"| `{_md_cell(a.get('action', r.subject or '?'))}` | {a.get('tier', '—')} "
-            f"| **{a.get('decision')}** | {_md_cell(who)} |"
+            f"| {_md_code(a.get('action', r.subject or '?'), in_table=True)} "
+            f"| {_md(a.get('tier', '—'))} "
+            f"| **{_md(a.get('decision'))}** | {_md(who)} |"
         )
     lines.append("")
     return lines
@@ -305,7 +332,7 @@ def _bundle_to_json(bundle: Bundle) -> str:
 
 def _bundle_to_markdown(bundle: Bundle, role: Role | None) -> str:
     lines: list[str] = []
-    lines.append(f"# Bundle: `{bundle.source.name}`")
+    lines.append(f"# Bundle: {_md_code(bundle.source.name)}")
     lines.append("")
     lines.append("_AIGovOps Lantern — Beacon signs. Lantern reads._")
     lines.append("")
@@ -322,7 +349,7 @@ def _bundle_to_markdown(bundle: Bundle, role: Role | None) -> str:
     lines.append("| Event | Count |")
     lines.append("|---|---:|")
     for ev, count in sorted(bundle.event_types.items(), key=lambda kv: -kv[1]):
-        lines.append(f"| `{ev}` | {count} |")
+        lines.append(f"| {_md_code(ev, in_table=True)} | {count} |")
     if bundle.evidence_type_counts:
         lines.append("")
         lines.append("## Evidence types")
@@ -330,7 +357,7 @@ def _bundle_to_markdown(bundle: Bundle, role: Role | None) -> str:
         lines.append("| Type | Count |")
         lines.append("|---|---:|")
         for et, count in sorted(bundle.evidence_type_counts.items(), key=lambda kv: -kv[1]):
-            lines.append(f"| `{et}` | {count} |")
+            lines.append(f"| {_md_code(et, in_table=True)} | {count} |")
     lines.append("")
     lines.extend(_beacon_markdown(bundle))
     lines.extend(_gates_markdown(bundle, role))
@@ -497,6 +524,7 @@ def render_diff(
         event_deltas=event_deltas,
         role=role,
         changes=changes,
+        markdown=fmt == "markdown",
     )
 
     if fmt == "markdown":
@@ -518,10 +546,14 @@ def _diff_narrative(
     kept_count: int,
     event_deltas: list[tuple[str, int, int]],
     role: Role | None,
+    markdown: bool,
     changes: list[dict[str, object]] | None = None,
 ) -> str:
     lines: list[str] = []
-    lines.append(f"# Diff: `{old.source.name}` → `{new.source.name}`")
+    lines.append(
+        f"# Diff: {_md_code_value(old.source.name, markdown)} → "
+        f"{_md_code_value(new.source.name, markdown)}"
+    )
     lines.append("")
     if role:
         lines.append(f"> **{role.title()} view.** {_ROLE_TONES[role]}")
@@ -540,13 +572,16 @@ def _diff_narrative(
         for ev, o, n in event_deltas:
             delta = n - o
             sign = "+" if delta > 0 else ""
-            lines.append(f"| `{ev}` | {o} | {n} | {sign}{delta} |")
+            lines.append(
+                f"| {_md_code_value(ev, markdown, in_table=True)} "
+                f"| {o} | {n} | {sign}{delta} |"
+            )
         lines.append("")
     else:
         lines.append("_No change in the distribution of event types._")
         lines.append("")
 
-    lines.extend(_changes_markdown(changes or [], role))
+    lines.extend(_changes_markdown(changes or [], role, markdown=markdown))
 
     if role == "engineer" and event_deltas:
         lines.append("### What an engineer should check")
@@ -577,7 +612,9 @@ def _diff_narrative(
         if new_evidence_types:
             lines.append(
                 "- New evidence types introduced: "
-                + ", ".join(f"`{t}`" for t in sorted(new_evidence_types))
+                + ", ".join(
+                    _md_code_value(t, markdown) for t in sorted(new_evidence_types)
+                )
             )
         lines.append(
             f"- {len(added_ids)} new receipt(s) — confirm each maps to a UCID via the "
@@ -600,7 +637,7 @@ def _diff_narrative(
         lines.append("## Added receipt IDs")
         lines.append("")
         for rid in added_ids[:20]:
-            lines.append(f"- `{rid}`")
+            lines.append(f"- {_md_code_value(rid, markdown)}")
         if len(added_ids) > 20:
             lines.append(f"- … and {len(added_ids) - 20} more")
     if removed_ids:
@@ -608,14 +645,16 @@ def _diff_narrative(
         lines.append("## Removed receipt IDs")
         lines.append("")
         for rid in removed_ids[:20]:
-            lines.append(f"- `{rid}`")
+            lines.append(f"- {_md_code_value(rid, markdown)}")
         if len(removed_ids) > 20:
             lines.append(f"- … and {len(removed_ids) - 20} more")
 
     return "\n".join(lines)
 
 
-def _changes_markdown(changes: list[dict[str, object]], role: Role | None) -> list[str]:
+def _changes_markdown(
+    changes: list[dict[str, object]], role: Role | None, markdown: bool
+) -> list[str]:
     if not changes:
         return []
     lines = [
@@ -627,7 +666,10 @@ def _changes_markdown(changes: list[dict[str, object]], role: Role | None) -> li
     for c in changes:
         flag = " ⚠️ weakened" if c["weakened"] else ""
         lines.append(
-            f"| `{c['subject']}` | {c['field']} | {c['old'] or '—'} | **{c['new'] or '—'}**{flag} |"
+            f"| {_md_code_value(c['subject'], markdown, in_table=True)} "
+            f"| {_md_value(c['field'], markdown)} "
+            f"| {_md_value(c['old'] or '—', markdown)} "
+            f"| **{_md_value(c['new'] or '—', markdown)}**{flag} |"
         )
     lines.append("")
     weakened = sorted({str(c["subject"]) for c in changes if c["weakened"]})
@@ -643,16 +685,20 @@ def _changes_markdown(changes: list[dict[str, object]], role: Role | None) -> li
         lines.append("")
         for subj in weakened:
             lines.append(
-                f"- `{subj}` was **weakened**. A policy change is itself a governed event: "
+                f"- {_md_code_value(subj, markdown)} was **weakened**. "
+                "A policy change is itself a governed event: "
                 "the policy gate should refuse the merge until a reviewer has seen this diff."
             )
         for subj in failing:
-            lines.append(f"- `{subj}` now **fails** its gate. Read the reasons before re-running.")
+            lines.append(
+                f"- {_md_code_value(subj, markdown)} now **fails** its gate. "
+                "Read the reasons before re-running."
+            )
         lines.append("")
     elif weakened:
         lines.append(
             f"> ⚠️ {len(weakened)} rule(s) weakened: "
-            + ", ".join(f"`{x}`" for x in weakened)
+            + ", ".join(_md_code_value(x, markdown) for x in weakened)
         )
         lines.append("")
     return lines
@@ -680,25 +726,41 @@ def render_ucid(u: Ucid, fmt: RenderFormat) -> str:
             sort_keys=True,
         )
 
+    markdown = fmt == "markdown"
     lines: list[str] = []
-    lines.append(f"# {u.id} — {u.title}")
+    lines.append(
+        f"# {_md_value(u.id, markdown)} — {_md_value(u.title, markdown)}"
+    )
     lines.append("")
-    lines.append(f"**Status:** `{u.status}`")
+    lines.append(f"**Status:** {_md_code_value(u.status, markdown)}")
     lines.append("")
     if u.nist_ai_rmf:
-        lines.append("**NIST AI RMF:** " + ", ".join(f"`{x}`" for x in u.nist_ai_rmf))
+        lines.append(
+            "**NIST AI RMF:** "
+            + ", ".join(_md_code_value(x, markdown) for x in u.nist_ai_rmf)
+        )
     if u.eu_ai_act_articles or u.eu_ai_act_annex_iv:
         bits: list[str] = []
         if u.eu_ai_act_articles:
-            bits.append("Articles " + ", ".join(u.eu_ai_act_articles))
+            bits.append(
+                "Articles "
+                + ", ".join(_md_value(x, markdown) for x in u.eu_ai_act_articles)
+            )
         if u.eu_ai_act_annex_iv:
-            bits.append("Annex IV " + ", ".join(u.eu_ai_act_annex_iv))
+            bits.append(
+                "Annex IV "
+                + ", ".join(_md_value(x, markdown) for x in u.eu_ai_act_annex_iv)
+            )
         lines.append("**EU AI Act:** " + " · ".join(bits))
     if u.iso_42001:
-        lines.append("**ISO/IEC 42001:** " + ", ".join(f"`{x}`" for x in u.iso_42001))
+        lines.append(
+            "**ISO/IEC 42001:** "
+            + ", ".join(_md_code_value(x, markdown) for x in u.iso_42001)
+        )
     if u.implementing_controls:
         lines.append(
-            "**Implementing controls:** " + ", ".join(f"`{x}`" for x in u.implementing_controls)
+            "**Implementing controls:** "
+            + ", ".join(_md_code_value(x, markdown) for x in u.implementing_controls)
         )
     lines.append("")
     lines.append("> Source of truth: ")
