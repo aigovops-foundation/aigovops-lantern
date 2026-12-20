@@ -14,7 +14,7 @@ from aigovops_lantern.render import (
     render_diff,
     render_ucid,
 )
-from aigovops_lantern.ucid import lookup
+from aigovops_lantern.ucid import Ucid, lookup
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -95,6 +95,28 @@ def test_render_ucid_json() -> None:
     assert data["id"] == "UCID-DATA-BIAS-001"
     assert data["status"] == "provisional"
     assert "MEASURE-2.11" in data["nist_ai_rmf"]
+
+
+def test_render_ucid_text_does_not_interpret_registry_markup() -> None:
+    u = Ucid(
+        id="UCID-X-[bold]001[/bold]",
+        title="[red]x[/red] [link=https://evil.example]click[/link]",
+        status="[black on black]hidden[/black on black]",
+        nist_ai_rmf=("[blink]MAP-1.1[/blink]",),
+        eu_ai_act_articles=("[i]10[/i]",),
+        eu_ai_act_annex_iv=("[u]2(d)[/u]",),
+        iso_42001=("[dim]A.7.4[/dim]",),
+        implementing_controls=("[reverse]ctrl[/reverse]",),
+    )
+    out = render_ucid(u, fmt="text")
+    assert "UCID-X-[bold]001[/bold]" in out
+    assert "[red]x[/red] [link=https://evil.example]click[/link]" in out
+    assert "[black on black]hidden[/black on black]" in out
+    assert "[blink]MAP-1.1[/blink]" in out
+    assert "[i]10[/i]" in out
+    assert "[u]2(d)[/u]" in out
+    assert "[dim]A.7.4[/dim]" in out
+    assert "[reverse]ctrl[/reverse]" in out
 
 
 def test_receipt_oneliner_format() -> None:
